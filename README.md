@@ -18,6 +18,6 @@ Static, mobile-first KenKen runs. No build step. Serve the folder from any stati
 
 ## Storage
 - `localStorage` `kenken:v1:times`: solve times per board size + level (last 60 each)
-- `localStorage` `kenken:v1:prefs`: preset settings
+- `localStorage` `kenken:v3:prefs`: preset settings
 - `localStorage` `kenken:v1:wip`: the one in-progress puzzle (for resume)
 - `sessionStorage` `kenken:v1:run:<seed>`: per-run totals

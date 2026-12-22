@@ -13,9 +13,10 @@
   const OPS = { '': '', '+': '+', '-': '−', '*': '×', '/': '÷' };
   const MOOD = ['breezy', 'breezy', 'easy', 'easy', 'steady', 'steady', 'tricky', 'tricky', 'fiendish', 'fiendish'];
   const SPARK_COLORS = ['#ff6f91', '#ffb347', '#ffe066', '#4fcfa8', '#6cb8ff', '#9b7dff', '#ffffff'];
-  const SIZE_COLORS = ['#ffb3c7', '#ffcf8a', '#ffe066', '#8fe3c9', '#9fd0ff', '#c3b0ff', '#ff8fb1'];
+  // board size 3..9 → bar/chip color (no pinks; pink is reserved for the selected card)
+  const SIZE_COLORS = ['#8fe3c9', '#ffe066', '#ffcf8a', '#9fd0ff', '#c3b0ff', '#7fd8e6', '#b8e68c'];
   const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const K = { times: 'kenken:v1:times', prefs: 'kenken:v1:prefs', wip: 'kenken:v1:wip', run: 'kenken:v1:run:' };
+  const K = { times: 'kenken:v1:times', prefs: 'kenken:v3:prefs', wip: 'kenken:v1:wip', run: 'kenken:v1:run:' };
 
   // ---------- storage (localStorage for history, sessionStorage for the current run) ----------
   function makeStore(kind) {
@@ -41,10 +42,10 @@
 
   // ---------- presets ----------
   const PRESETS = {
-    flat: { name: 'Flat', blurb: 'Same size, same level, again and again.', d: { size: [5, 5], level: [4, 4], len: 5 }, sizeRange: false, levelRange: false },
-    ramp: { name: 'Ramp', blurb: 'One board size, climbing difficulty.', d: { size: [6, 6], level: [1, 8], len: 6 }, sizeRange: false, levelRange: true },
-    grow: { name: 'Grow', blurb: 'Bigger boards and trickier cages.', d: { size: [4, 7], level: [1, 8], len: 8 }, sizeRange: true, levelRange: true },
-    saw: { name: 'Sawtooth', blurb: 'Climbing, with a breather every other board.', d: { size: [6, 6], level: [2, 9], len: 8 }, sizeRange: false, levelRange: true },
+    flat: { name: 'Flat', blurb: 'Same size, same level, again and again.', d: { size: [3, 3], level: [4, 4], len: 5 }, sizeRange: false, levelRange: false },
+    ramp: { name: 'Ramp', blurb: 'A steady climb, boards growing gently.', d: { size: [3, 5], level: [1, 8], len: 6 }, sizeRange: true, levelRange: true },
+    grow: { name: 'Grow', blurb: 'Bigger boards and trickier sets.', d: { size: [3, 7], level: [1, 8], len: 8 }, sizeRange: true, levelRange: true },
+    saw: { name: 'Sawtooth', blurb: 'Climbing, with a breather every other board.', d: { size: [3, 6], level: [2, 9], len: 8 }, sizeRange: true, levelRange: true },
   };
   const ORDER = ['flat', 'ramp', 'grow', 'saw'];
 
@@ -54,8 +55,11 @@
       const t = len === 1 ? 0 : i / (len - 1);
       let s = s1, l = l1;
       if (p === 'ramp' || p === 'saw' || p === 'grow') l = Math.round(l1 + (l2 - l1) * t);
-      if (p === 'grow') s = Math.round(s1 + (s2 - s1) * t);
-      if (p === 'saw' && i % 2 === 1 && i !== len - 1) l = Math.max(1, l - 2);
+      if (p !== 'flat') s = Math.round(s1 + (s2 - s1) * t);
+      if (p === 'saw' && i % 2 === 1 && i !== len - 1) {
+        l = Math.max(1, l - 2); // breather: easier level, and no bigger than the board before it
+        s = Math.min(s, out[i - 1][0]);
+      }
       out.push([s, clamp(l, 1, 10)]);
     }
     return out;
@@ -205,7 +209,7 @@
     const board = $('#board');
     board.className = 'board loading';
     board.style.removeProperty('--n');
-    board.innerHTML = '<div class="loading-msg">Shuffling cages…</div>';
+    board.innerHTML = '<div class="loading-msg">Shuffling cells…</div>';
     $('#pad').innerHTML = '';
     $('#pad').className = 'pad';
     const token = ++genToken;
