@@ -1,0 +1,363 @@
+/* KenKen puzzle generator: seeded, deterministic, uniqueness-checked.
+   generate(size 3..9, level 1..10, seedString) -> { n, d, seed, solution, cages:[{cells, op, target}] }
+   op is one of '' (single given), '+', '-', '*', '/'. */
+(function (root) {
+  'use strict';
+
+  // ---------- seeded RNG ----------
+  function hashStr(str) {
+    let h = 1779033703 ^ str.length;
+    for (let i = 0; i < str.length; i++) {
+      h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return (h ^= h >>> 16) >>> 0;
+  }
+  function makeRng(seed) {
+    let a = hashStr(String(seed));
+    const next = () => {
+      a |= 0; a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    return {
+      next,
+      int: (n) => Math.floor(next() * n),
+      pick: (arr) => arr[Math.floor(next() * arr.length)],
+      shuffle(arr) {
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(next() * (i + 1));
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+        return arr;
+      },
+    };
+  }
+  function weighted(pairs, rng) {
+    let tot = 0;
+    for (const [, w] of pairs) tot += w;
+    let r = rng.next() * tot;
+    for (const [v, w] of pairs) { r -= w; if (r <= 0) return v; }
+    return pairs[pairs.length - 1][0];
+  }
+
+  // ---------- difficulty knobs ----------
+  const MAX_CAGE = [2, 2, 3, 3, 3, 4, 4, 4, 5, 5];
+  const SINGLES = [0.22, 0.17, 0.12, 0.09, 0.07, 0.05, 0.035, 0.02, 0.01, 0];
+  function levelParams(n, d) {
+    d = Math.max(1, Math.min(10, d | 0));
+    return {
+      d,
+      maxCage: Math.min(MAX_CAGE[d - 1], n <= 3 ? 3 : 6),
+      single: SINGLES[d - 1],
+      ops: d <= 2 ? '+-' : d <= 4 ? '+-*' : '+-*/',
+      mu: 1.6 + d * 0.28, // preferred cage size
+    };
+  }
+
+  // ---------- latin square ----------
+  function latinSquare(n, rng) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const g = new Array(n * n).fill(0);
+      const rowM = new Array(n).fill(0), colM = new Array(n).fill(0);
+      let nodes = 0;
+      const fill = (idx) => {
+        if (idx === n * n) return true;
+        if (++nodes > 20000) return false;
+        const r = (idx / n) | 0, c = idx % n;
+        const vals = rng.shuffle(Array.from({ length: n }, (_, i) => i + 1));
+        for (const v of vals) {
+          const b = 1 << v;
+          if ((rowM[r] | colM[c]) & b) continue;
+          g[idx] = v; rowM[r] |= b; colM[c] |= b;
+          if (fill(idx + 1)) return true;
+          rowM[r] &= ~b; colM[c] &= ~b; g[idx] = 0;
+        }
+        return false;
+      };
+      if (fill(0)) return g;
+    }
+    const rows = rng.shuffle([...Array(n).keys()]);
+    const cols = rng.shuffle([...Array(n).keys()]);
+    const sym = rng.shuffle(Array.from({ length: n }, (_, i) => i + 1));
+    return Array.from({ length: n * n }, (_, i) => sym[(rows[(i / n) | 0] + cols[i % n]) % n]);
+  }
+
+  // ---------- cages ----------
+  function neighbors(c, n) {
+    const r = (c / n) | 0, col = c % n, out = [];
+    if (r > 0) out.push(c - n);
+    if (r < n - 1) out.push(c + n);
+    if (col > 0) out.push(c - 1);
+    if (col < n - 1) out.push(c + 1);
+    return out;
+  }
+  function pickSize(P, rng) {
+    if (rng.next() < P.single) return 1;
+    const pairs = [];
+    for (let k = 2; k <= P.maxCage; k++) pairs.push([k, Math.exp(-((k - P.mu) ** 2) / 1.2)]);
+    return weighted(pairs, rng);
+  }
+  function partition(n, P, rng) {
+    const N = n * n, owner = new Array(N).fill(-1), cages = [], wanted = [];
+    for (const start of rng.shuffle([...Array(N).keys()])) {
+      if (owner[start] !== -1) continue;
+      const target = pickSize(P, rng), id = cages.length, cells = [start];
+      owner[start] = id;
+      while (cells.length < target) {
+        const front = new Set();
+        for (const c of cells) for (const nb of neighbors(c, n)) if (owner[nb] === -1) front.add(nb);
+        if (!front.size) break;
+        const nx = rng.pick([...front]);
+        owner[nx] = id; cells.push(nx);
+      }
+      cages.push(cells); wanted.push(target);
+    }
+    // fold accidental singletons into a neighbouring cage
+    for (let id = 0; id < cages.length; id++) {
+      if (cages[id].length !== 1 || wanted[id] === 1) continue;
+      const c = cages[id][0];
+      const opts = neighbors(c, n).map((nb) => owner[nb])
+        .filter((o) => o !== id && cages[o].length > 0 && cages[o].length < Math.min(P.maxCage + 1, 5));
+      if (!opts.length) continue;
+      const to = opts.reduce((a, b) => (cages[a].length <= cages[b].length ? a : b));
+      cages[to].push(c); owner[c] = to; cages[id] = [];
+    }
+    return cages.filter((c) => c.length);
+  }
+  function components(cells, n) {
+    const left = new Set(cells), out = [];
+    while (left.size) {
+      const start = left.values().next().value, comp = [start], stack = [start];
+      left.delete(start);
+      while (stack.length) {
+        const c = stack.pop();
+        for (const nb of neighbors(c, n)) if (left.has(nb)) { left.delete(nb); comp.push(nb); stack.push(nb); }
+      }
+      out.push(comp);
+    }
+    return out;
+  }
+
+  // ---------- operations ----------
+  function evalOp(op, vals) {
+    switch (op) {
+      case '': return vals[0];
+      case '+': return vals.reduce((a, b) => a + b, 0);
+      case '*': return vals.reduce((a, b) => a * b, 1);
+      case '-': return Math.abs(vals[0] - vals[1]);
+      case '/': {
+        const hi = Math.max(vals[0], vals[1]), lo = Math.min(vals[0], vals[1]);
+        return hi % lo === 0 ? hi / lo : NaN;
+      }
+    }
+    return NaN;
+  }
+  function allOps(vals, P) {
+    if (vals.length === 1) return [''];
+    const out = ['+'];
+    if (P.ops.includes('*') && (vals.length === 2 || evalOp('*', vals) <= 3000)) out.push('*');
+    if (vals.length === 2) {
+      out.push('-');
+      if (P.ops.includes('/') && !isNaN(evalOp('/', vals))) out.push('/');
+    }
+    return out;
+  }
+  function chooseOp(vals, P, rng) {
+    if (vals.length === 1) return { op: '', target: vals[0] };
+    const pairs = [];
+    for (const op of allOps(vals, P)) {
+      let w = 1;
+      if (vals.length === 2) {
+        if (op === '/') w = Math.min(...vals) === 1 ? 0.6 : 4;
+        else if (op === '-') w = 3;
+        else if (op === '+') w = 1.2;
+      } else {
+        w = op === '+' ? 2 : P.d >= 7 ? 2 : 1.2;
+      }
+      pairs.push([op, w]);
+    }
+    const op = weighted(pairs, rng);
+    return { op, target: evalOp(op, vals) };
+  }
+
+  // ---------- solver (counts up to `limit` solutions) ----------
+  // every value tuple that satisfies a cage on its own (distinct within shared rows/cols)
+  function cageTuples(cg, n) {
+    const cells = cg.cells, m = cells.length, t = cg.target, out = [], cur = new Array(m);
+    const clash = cells.map((a, i) => cells.slice(0, i)
+      .map((b, j) => (((a / n) | 0) === ((b / n) | 0) || a % n === b % n ? j : -1)).filter((j) => j >= 0));
+    const rec = (i, sum, prod) => {
+      if (i === m) { if (evalOp(cg.op, cur) === t) out.push(...cur); return; }
+      for (let v = 1; v <= n; v++) {
+        if (clash[i].some((j) => cur[j] === v)) continue;
+        if (cg.op === '+' && sum + v + (m - i - 1) > t) break;
+        if (cg.op === '*' && t % (prod * v)) continue;
+        if (cg.op === '' && v !== t) continue;
+        cur[i] = v;
+        rec(i + 1, sum + v, prod * v);
+      }
+    };
+    rec(0, 0, 1);
+    return Int8Array.from(out);
+  }
+
+  function solve(n, cages, limit, nodeLimit, cache) {
+    const N = n * n, K = cages.length;
+    const live = cages.map((cg) => {
+      if (!cache) return cageTuples(cg, n);
+      const key = cg.op + cg.target + ':' + cg.cells.join(',');
+      if (!cache.has(key)) cache.set(key, cageTuples(cg, n));
+      return cache.get(key);
+    });
+    const g = new Int8Array(N);
+    const left = cages.map((cg) => cg.cells.length);
+    const cageOf = new Int16Array(N), posOf = new Int8Array(N);
+    cages.forEach((cg, i) => cg.cells.forEach((c, j) => { cageOf[c] = i; posOf[c] = j; }));
+    // cages that share a row or column with each cell
+    const touch = Array.from({ length: N }, (_, c) => {
+      const r = (c / n) | 0, col = c % n, set = new Set();
+      for (let x = 0; x < n; x++) { set.add(cageOf[r * n + x]); set.add(cageOf[x * n + col]); }
+      return [...set];
+    });
+    const mask = new Int32Array(N);
+    const sols = [];
+    let nodes = 0, aborted = false;
+
+    function recompute(k) {
+      const cells = cages[k].cells, m = cells.length, T = live[k];
+      for (let j = 0; j < m; j++) mask[cells[j]] = 0;
+      for (let o = 0; o < T.length; o += m) for (let j = 0; j < m; j++) mask[cells[j]] |= 1 << T[o + j];
+    }
+    for (let k = 0; k < K; k++) { if (!live[k].length) return { sols, aborted: false, nodes }; recompute(k); }
+
+    // place v at c: filter the live tuples of every touched cage. Returns false on contradiction.
+    function assign(c, v, trail) {
+      const r = (c / n) | 0, col = c % n;
+      for (const k of touch[c]) {
+        if (!left[k]) continue;
+        const cells = cages[k].cells, m = cells.length, T = live[k];
+        const hit = [];
+        for (let j = 0; j < m; j++) {
+          const x = cells[j];
+          if (x === c) hit.push(j, 1);
+          else if (!g[x] && (((x / n) | 0) === r || x % n === col)) hit.push(j, 0);
+        }
+        if (!hit.length) continue;
+        const out = [];
+        outer: for (let o = 0; o < T.length; o += m) {
+          for (let h = 0; h < hit.length; h += 2) {
+            const tv = T[o + hit[h]];
+            if (hit[h + 1] ? tv !== v : tv === v) continue outer;
+          }
+          for (let j = 0; j < m; j++) out.push(T[o + j]);
+        }
+        trail.push(k, T);
+        live[k] = out;
+        if (!out.length) return false;
+        recompute(k);
+      }
+      return true;
+    }
+    function rec() {
+      if (aborted || sols.length >= limit) return;
+      if (++nodes > nodeLimit) { aborted = true; return; }
+      let best = -1, bestCount = 99, bm = 0;
+      for (let c = 0; c < N; c++) {
+        if (g[c]) continue;
+        let x = mask[c], cnt = 0;
+        while (x) { x &= x - 1; cnt++; }
+        if (cnt < bestCount) { bestCount = cnt; best = c; bm = mask[c]; if (cnt <= 1) break; }
+      }
+      if (best === -1) { sols.push(Array.from(g)); return; }
+      if (!bestCount) return;
+      // every row/col needs a home for every value; a lone home is forced
+      if (bestCount > 1) {
+        for (let line = 0; line < 2 * n && bestCount > 1; line++) {
+          for (let v = 1; v <= n; v++) {
+            let spots = 0, at = -1;
+            for (let x = 0; x < n; x++) {
+              const c = line < n ? line * n + x : x * n + (line - n);
+              if (g[c] === v) { spots = -1; break; }
+              if (!g[c] && mask[c] & (1 << v)) { spots++; at = c; }
+            }
+            if (spots === 0) return;
+            if (spots === 1) { best = at; bm = 1 << v; bestCount = 1; break; }
+          }
+        }
+      }
+      const k = cageOf[best];
+      const saved = mask.slice();
+      for (let v = 1; v <= n; v++) {
+        if (!(bm & (1 << v))) continue;
+        const trail = [];
+        if (assign(best, v, trail)) {
+          g[best] = v; left[k]--;
+          rec();
+          g[best] = 0; left[k]++;
+        }
+        for (let t = trail.length - 2; t >= 0; t -= 2) live[trail[t]] = trail[t + 1];
+        mask.set(saved);
+        if (aborted || sols.length >= limit) return;
+      }
+    }
+    rec();
+    return { sols, aborted, nodes };
+  }
+
+  // ---------- generate ----------
+  function generate(n, d, seed) {
+    n = Math.max(3, Math.min(9, n | 0));
+    const P = levelParams(n, d);
+    const rng = makeRng(`${seed}|${n}|${P.d}`);
+    let last = null;
+    const cache = new Map();
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const sol = latinSquare(n, rng);
+      const mk = (cells) => ({ cells, tweak: 0, ...chooseOp(cells.map((c) => sol[c]), P, rng) });
+      const cages = partition(n, P, rng).map(mk);
+      last = { sol, cages };
+      for (let iter = 0; iter < 250; iter++) {
+        const res = solve(n, cages, 2, 6000, cache);
+        if (res.sols.length === 1 && !res.aborted) return finish(n, P.d, seed, sol, cages, true);
+        let c, k;
+        if (res.sols.length >= 2) {
+          const [a, b] = res.sols;
+          const diffs = [];
+          for (let i = 0; i < n * n; i++) if (a[i] !== b[i]) diffs.push(i);
+          c = rng.pick(diffs);
+          k = cages.findIndex((cg) => cg.cells.includes(c));
+        } else {
+          // search too deep to prove: break up the biggest cage
+          k = cages.reduce((a, cg, i) => (cg.cells.length > cages[a].cells.length ? i : a), 0);
+          c = rng.pick(cages[k].cells);
+          cages[k].tweak = 1;
+        }
+        const cg = cages[k];
+        if (cg.tweak < 1) { // first try a different operation on this cage
+          cg.tweak++;
+          const vals = cg.cells.map((x) => sol[x]);
+          const alts = allOps(vals, P).filter((o) => o !== cg.op);
+          if (alts.length) { cg.op = rng.pick(alts); cg.target = evalOp(cg.op, vals); continue; }
+        }
+        // otherwise split that cell off as a given
+        const parts = components(cg.cells.filter((x) => x !== c), n);
+        cages.splice(k, 1, mk([c]), ...parts.map(mk));
+      }
+    }
+    return finish(n, P.d, seed, last.sol, last.cages, false);
+  }
+  function finish(n, d, seed, sol, cages, unique) {
+    const out = cages
+      .map(({ cells, op, target }) => ({ cells: cells.slice().sort((a, b) => a - b), op, target }))
+      .sort((a, b) => a.cells[0] - b.cells[0]);
+    return { n, d, seed, solution: sol, cages: out, unique };
+  }
+
+  const api = { generate, evalOp, levelParams, solve, makeRng };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.KenGen = api;
+})(typeof window !== 'undefined' ? window : globalThis);
