@@ -357,7 +357,193 @@
     return { n, d, seed, solution: sol, cages: out, unique };
   }
 
-  const api = { generate, evalOp, levelParams, solve, makeRng };
+  // ---------- hints ----------
+  // hint(puz, vals, notes, focus) finds the easiest cell a player can prove from the board as it stands.
+  // Tiers: 0 single-cell cage · 1 row/col + cage arithmetic · 2 hidden singles, naked pairs
+  //        3 a cage forces values into a line · 4 one-step contradiction · 5 reveal (no simple step)
+  // Returns { kind:'wrong', cells } when entries disagree with the solution, null when the board is full,
+  // else { kind:'cell', cell, value, tier, why:{rule,...}, zone:[cells to highlight] }.
+  const popc = (x) => { let c = 0; while (x) { x &= x - 1; c++; } return c; };
+  const bit1 = (x) => 31 - Math.clz32(x);
+  const hintCtxs = new WeakMap();
+  function hintCtx(puz) {
+    let ctx = hintCtxs.get(puz);
+    if (ctx) return ctx;
+    const n = puz.n, lines = [];
+    for (let l = 0; l < 2 * n; l++) {
+      const a = [];
+      for (let x = 0; x < n; x++) a.push(l < n ? l * n + x : x * n + (l - n));
+      lines.push(a);
+    }
+    const cages = puz.cages.map((cg) => {
+      const byLine = new Map();
+      cg.cells.forEach((c, j) => {
+        for (const l of [(c / n) | 0, n + (c % n)]) {
+          if (!byLine.has(l)) byLine.set(l, []);
+          byLine.get(l).push(j);
+        }
+      });
+      return { cells: cg.cells, m: cg.cells.length, T: cageTuples(cg, n), byLine: [...byLine], set: new Set(cg.cells) };
+    });
+    ctx = { n, N: n * n, lines, cages, full: (1 << (n + 1)) - 2 };
+    hintCtxs.set(puz, ctx);
+    return ctx;
+  }
+  function baseMasks(ctx, vals) {
+    const m = new Int32Array(ctx.N).fill(ctx.full);
+    for (let i = 0; i < ctx.N; i++) if (vals[i]) m[i] = 1 << vals[i];
+    return m;
+  }
+  // one pass of every rule allowed at `tier`; records why a cell became single. false = contradiction.
+  function hintRound(ctx, m, tier, why) {
+    const { n, lines, cages } = ctx;
+    let bad = false;
+    const narrow = (c, keep, reason) => {
+      if ((m[c] & keep) === m[c]) return true;
+      m[c] &= keep;
+      if (!m[c]) return false;
+      if (why && popc(m[c]) === 1) why[c] = reason;
+      return true;
+    };
+    for (const idx of lines) for (const z of idx) {
+      if (popc(m[z]) !== 1) continue;
+      for (const y of idx) if (y !== z && !narrow(y, ~m[z], { rule: 'naked' })) return false;
+    }
+    cages.forEach((cg, k) => {
+      if (bad) return;
+      const { cells, m: len, T, byLine } = cg;
+      const union = new Int32Array(len), must = new Int32Array(byLine.length).fill(-1);
+      let any = false;
+      for (let o = 0; o < T.length; o += len) {
+        let ok = true;
+        for (let j = 0; j < len; j++) if (!(m[cells[j]] & (1 << T[o + j]))) { ok = false; break; }
+        if (!ok) continue;
+        any = true;
+        for (let j = 0; j < len; j++) union[j] |= 1 << T[o + j];
+        if (tier >= 3) byLine.forEach(([, pos], b) => {
+          let mk = 0;
+          for (const j of pos) mk |= 1 << T[o + j];
+          must[b] &= mk;
+        });
+      }
+      if (!any) { bad = true; return; }
+      for (let j = 0; j < len; j++) if (!narrow(cells[j], union[j], { rule: 'cage', cage: k })) { bad = true; return; }
+      if (tier >= 3) byLine.forEach(([l], b) => {
+        if (must[b] <= 0) return;
+        for (const z of lines[l]) {
+          if (cg.set.has(z)) continue;
+          if (!narrow(z, ~must[b], { rule: 'line', cage: k, line: l, vals: must[b] })) bad = true;
+        }
+      });
+    });
+    if (bad) return false;
+    if (tier >= 2) for (let l = 0; l < lines.length; l++) {
+      const idx = lines[l];
+      for (let v = 1; v <= n; v++) {
+        let homes = 0, at = -1;
+        for (const z of idx) if (m[z] & (1 << v)) { homes++; at = z; }
+        if (!homes) return false;
+        if (homes === 1 && m[at] !== 1 << v) { m[at] = 1 << v; if (why) why[at] = { rule: 'hidden', line: l, v }; }
+      }
+      for (let a = 0; a < n; a++) {
+        const pa = m[idx[a]];
+        if (popc(pa) !== 2) continue;
+        for (let b = a + 1; b < n; b++) {
+          if (m[idx[b]] !== pa) continue;
+          for (const z of idx) if (z !== idx[a] && z !== idx[b] && !narrow(z, ~pa, { rule: 'pair', line: l })) return false;
+        }
+      }
+    }
+    return true;
+  }
+  function settle(ctx, m, tier) { // run rounds to a fixpoint; false = contradiction
+    for (let r = 0; r < 60; r++) {
+      const before = m.slice();
+      if (!hintRound(ctx, m, tier, null)) return false;
+      if (m.every((x, i) => x === before[i])) return true;
+    }
+    return true;
+  }
+  function hint(puz, vals, notes, focus) {
+    const ctx = hintCtx(puz), { n, N, lines, cages } = ctx, sol = puz.solution;
+    const wrong = [];
+    for (let i = 0; i < N; i++) if (vals[i] && vals[i] !== sol[i]) wrong.push(i);
+    if (wrong.length) return { kind: 'wrong', cells: wrong };
+    const empty = [];
+    for (let i = 0; i < N; i++) if (!vals[i]) empty.push(i);
+    if (!empty.length) return null;
+
+    let found = [], tier = 0, m = null;
+    puz.cages.forEach((cg, k) => {
+      if (cg.cells.length === 1 && !vals[cg.cells[0]]) found.push({ cell: cg.cells[0], value: cg.target, why: { rule: 'given', cage: k } });
+    });
+    // tiers 1-3: rounds from the entered values only; stop at the first round that pins any empty cell
+    for (let t = 1; t <= 3 && !found.length; t++) {
+      tier = t;
+      m = baseMasks(ctx, vals);
+      const why = [];
+      for (let r = 0; r < 60; r++) {
+        const before = m.slice();
+        if (!hintRound(ctx, m, t, why)) break;
+        for (const i of empty) if (popc(m[i]) === 1) found.push({ cell: i, value: bit1(m[i]), why: why[i] || { rule: 'naked' } });
+        if (found.length || m.every((x, i) => x === before[i])) break;
+      }
+    }
+    // tier 4: try each value of a 2-3 way cell; a value that collapses the board is ruled out
+    if (!found.length) {
+      tier = 4;
+      for (const i of empty) {
+        const c = popc(m[i]);
+        if (c < 2 || c > 3) continue;
+        let keep = m[i];
+        for (let v = 1; v <= n; v++) {
+          if (!(m[i] & (1 << v))) continue;
+          const t = m.slice();
+          t[i] = 1 << v;
+          if (!settle(ctx, t, 3)) keep &= ~(1 << v);
+        }
+        if (popc(keep) === 1) found.push({ cell: i, value: bit1(keep), why: { rule: 'trial', out: m[i] & ~keep } });
+        if (found.length >= 6) break;
+      }
+    }
+    found = found.filter((f) => f.value === sol[f.cell]); // deductions are sound; this is a guard
+    if (!found.length) { // tier 5: no simple step, reveal the tightest cell
+      tier = 5;
+      const best = empty.reduce((a, i) => (m && popc(m[i]) < popc(m[a]) ? i : a), empty[0]);
+      found = [{ cell: best, value: sol[best], why: { rule: 'reveal' } }];
+    }
+
+    // rank: skip what the notes already show, then most cells unlocked, then nearest the player
+    const fresh = found.filter((f) => !notes || notes[f.cell] !== 1 << f.value);
+    let pool = fresh.length ? fresh : found;
+    if (pool.length > 1) {
+      const fr = focus >= 0 ? (focus / n) | 0 : -1, fc = focus >= 0 ? focus % n : -1;
+      for (const f of pool.slice(0, 16)) {
+        const v2 = vals.slice();
+        v2[f.cell] = f.value;
+        const m2 = baseMasks(ctx, v2);
+        hintRound(ctx, m2, 2, null);
+        f.unlock = 0;
+        for (let i = 0; i < N; i++) if (!v2[i] && popc(m2[i]) === 1) f.unlock++;
+        f.dist = fr < 0 ? 0 : Math.abs(((f.cell / n) | 0) - fr) + Math.abs((f.cell % n) - fc);
+      }
+      pool = pool.slice(0, 16).sort((a, b) => b.unlock - a.unlock || a.dist - b.dist);
+    }
+    const pick = pool[0], w = pick.why;
+    const r = (pick.cell / n) | 0, col = pick.cell % n;
+    let zone;
+    if (w.rule === 'given' || w.rule === 'cage') zone = cages[w.cage].cells;
+    else if (w.rule === 'hidden' || w.rule === 'pair') zone = lines[w.line];
+    else if (w.rule === 'line') zone = [...new Set([...cages[w.cage].cells, ...lines[w.line]])];
+    else if (w.rule === 'naked') zone = [...lines[r], ...lines[n + col]];
+    else zone = [];
+    if (w.line != null) { w.isRow = w.line < n; w.lineNo = (w.line % n) + 1; }
+    if (w.vals) w.vals = [...Array(n)].map((_, i) => i + 1).filter((v) => w.vals & (1 << v));
+    if (w.out) w.out = [...Array(n)].map((_, i) => i + 1).filter((v) => w.out & (1 << v));
+    return { kind: 'cell', cell: pick.cell, value: pick.value, tier, why: w, zone };
+  }
+
+  const api = { generate, evalOp, levelParams, solve, makeRng, hint };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.KenGen = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -13,6 +13,8 @@
   const OPS = { '': '', '+': '+', '-': '−', '*': '×', '/': '÷' };
   const MOOD = ['breezy', 'breezy', 'easy', 'easy', 'steady', 'steady', 'tricky', 'tricky', 'fiendish', 'fiendish'];
   const SPARK_COLORS = ['#ff6f91', '#ffb347', '#ffe066', '#4fcfa8', '#6cb8ff', '#9b7dff', '#ffffff'];
+  // quieter sparkles for a solve that used hints
+  const CALM_COLORS = ['#c9c2dc', '#d8d0c4', '#bccbd8', '#e4def0'];
   // board size 3..9 → bar/chip color (no pinks; pink is reserved for the selected card)
   const SIZE_COLORS = ['#8fe3c9', '#ffe066', '#ffcf8a', '#9fd0ff', '#c3b0ff', '#7fd8e6', '#b8e68c'];
   const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -226,10 +228,11 @@
     G = {
       run: r, puz, n, key, vals: new Array(N).fill(0), notes: new Array(N).fill(0),
       sel: puz.cages[0].cells[0], notesMode: false, undo: [], elapsed: 0, running: false, done: false,
+      hint: null, assisted: false,
     };
     const wip = local.get(K.wip, null);
     if (wip && wip.key === key && wip.vals && wip.vals.length === N) {
-      G.vals = wip.vals; G.notes = wip.notes; G.elapsed = wip.ms || 0;
+      G.vals = wip.vals; G.notes = wip.notes; G.elapsed = wip.ms || 0; G.assisted = !!wip.hinted;
     }
     buildBoard();
     buildPad();
@@ -331,6 +334,7 @@
     G.notesBtn = tool('✎', 'Notes', () => { G.notesMode = !G.notesMode; render(); });
     tool('⌫', 'Erase', () => input(0));
     tool('↶', 'Undo', undoMove);
+    tool('💡', 'Hint', useHint);
     pad.append(nums, tools);
   }
 
@@ -362,12 +366,69 @@
     if (!v) { G.vals[i] = 0; G.notes[i] = 0; }
     else if (G.notesMode) { G.vals[i] = 0; G.notes[i] ^= 1 << v; }
     else if (G.vals[i] === v) G.vals[i] = 0;
-    else {
-      G.vals[i] = v; G.notes[i] = 0;
-      const r = (i / n) | 0, c = i % n;
-      for (let x = 0; x < n; x++) { G.notes[r * n + x] &= ~(1 << v); G.notes[x * n + c] &= ~(1 << v); }
-    }
+    else place(i, v);
     after();
+  }
+  // enter a value and clear that value from the notes of its row and column
+  function place(i, v) {
+    const n = G.n, r = (i / n) | 0, c = i % n;
+    G.vals[i] = v; G.notes[i] = 0;
+    for (let x = 0; x < n; x++) { G.notes[r * n + x] &= ~(1 << v); G.notes[x * n + c] &= ~(1 << v); }
+  }
+
+  // ---------- hints ----------
+  // tap 1 points at a cell that can be proven now, tap 2 says why, tap 3 fills it in.
+  // A wrong entry is pointed out first (tap 2 clears it). Any board change starts a fresh hint.
+  function useHint() {
+    if (!G || G.done || !G.cells) return;
+    const sig = G.vals.join(',');
+    let hn = G.hint;
+    if (!hn || hn.sig !== sig) {
+      const r = KenGen.hint(G.puz, G.vals, G.notes, G.sel);
+      if (!r) return;
+      hn = G.hint = { ...r, sig, stage: 0 };
+      if (r.kind === 'wrong') { hn.cell = latestChange(r.cells); hn.zone = []; }
+    }
+    G.assisted = true;
+    hn.stage++;
+    G.sel = hn.cell;
+    if (hn.kind === 'wrong') {
+      if (hn.stage === 1) toast(`This ${G.vals[hn.cell]} doesn't belong here`);
+      else {
+        G.hint = null; snapshot(); G.vals[hn.cell] = 0; after();
+        toast('Cleared it · Undo to bring it back');
+        return;
+      }
+    } else if (hn.stage === 1) toast('This one can be worked out now');
+    else if (hn.stage === 2) toast(hintText(hn), 4200);
+    else { G.hint = null; snapshot(); place(hn.cell, hn.value); after(); return; }
+    render();
+    saveWip();
+  }
+  // of several wrong cells, the one the player touched most recently
+  function latestChange(cells) {
+    for (let u = G.undo.length - 1; u >= 0; u--) {
+      const hit = cells.find((c) => G.undo[u].v[c] !== G.vals[c]);
+      if (hit != null) return hit;
+    }
+    return cells[0];
+  }
+  function hintText(hn) {
+    const w = hn.why, v = hn.value;
+    const cage = (k) => { const cg = G.puz.cages[k]; return cg.target + OPS[cg.op]; };
+    const line = (cap) => `${cap ? (w.isRow ? 'Row' : 'Column') : (w.isRow ? 'row' : 'column')} ${w.lineNo}`;
+    const an = (x) => (x === 8 ? 'an ' : 'a ') + x;
+    const list = (a) => a.length === 1 ? an(a[0]) : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+    switch (w.rule) {
+      case 'given': return `This cage is just ${v}.`;
+      case 'naked': return `Its row and column already use every number but ${v}.`;
+      case 'cage': return `Only ${v} makes the ${cage(w.cage)} cage work here.`;
+      case 'hidden': return `${line(true)} needs ${an(w.v)}, and this is the only spot left for it.`;
+      case 'pair': return `Two cells in ${line()} share the same pair, leaving only ${v} here.`;
+      case 'line': return `The ${cage(w.cage)} cage must put ${list(w.vals)} in ${line()}, leaving only ${v} here.`;
+      case 'trial': return `Any other number here breaks a cage or line a few steps on.`;
+      default: return `No simple step from here, so this one's on the house.`;
+    }
   }
   function after() {
     const solved = render();
@@ -392,6 +453,7 @@
       if (vals[ci] && vals[ci] === vals[cj]) bad[ci] = bad[cj] = 1;
     }
     let filled = 0, anyBad = false;
+    const hn = G.hint && !G.done && G.hint.sig === vals.join(',') ? G.hint : null, zone = new Set(hn ? hn.zone : []);
     const sr = sel >= 0 ? (sel / n) | 0 : -1, sc = sel >= 0 ? sel % n : -1, sv = sel >= 0 ? vals[sel] : 0;
     for (let i = 0; i < N; i++) {
       const c = cells[i], v = vals[i], r = (i / n) | 0, col = i % n;
@@ -407,6 +469,8 @@
       c.el.classList.toggle('sel', i === sel);
       c.el.classList.toggle('peer', i !== sel && (r === sr || col === sc));
       c.el.classList.toggle('same', i !== sel && !!sv && v === sv);
+      c.el.classList.toggle('hint', !!hn && i === hn.cell);
+      c.el.classList.toggle('hintzone', !!hn && i !== hn.cell && zone.has(i));
       const nm = v ? 0 : notes[i];
       for (let k = 0; k < n; k++) c.notes[k].classList.toggle('on', !!(nm & (1 << (k + 1))));
     }
@@ -438,7 +502,7 @@
   function saveWip() {
     if (!G || G.done || !G.cells) return;
     const [n, d] = G.run.seq[G.run.i];
-    local.set(K.wip, { key: G.key, url: runUrl(G.run), label: `${n}×${n} L${d}`, vals: G.vals, notes: G.notes, ms: Math.round(elapsed()) });
+    local.set(K.wip, { key: G.key, url: runUrl(G.run), label: `${n}×${n} L${d}`, vals: G.vals, notes: G.notes, ms: Math.round(elapsed()), hinted: G.assisted });
   }
   document.addEventListener('visibilitychange', () => {
     if (!G || G.done || !G.cells) return;
@@ -459,6 +523,7 @@
   function win() {
     pauseTimer();
     G.done = true;
+    clearTimeout(toastT); $('#toast').classList.remove('show');
     const ms = G.elapsed, { run, n } = G, d = G.puz.d;
     const prev = timesFor(n, d);
     const prevBest = prev.length ? Math.min(...prev.map((x) => x.ms)) : Infinity;
@@ -469,19 +534,20 @@
     local.del(K.wip);
     G.sel = -1;
     render();
-    const board = $('#board');
+    const board = $('#board'), calm = G.assisted;
     board.classList.add('solved');
-    const info = { ms, prevBest, hist, run, n, d, runTimes: rt };
+    board.classList.toggle('calm', calm);
+    const info = { ms, prevBest, hist, run, n, d, runTimes: rt, calm };
     if (RM) { setTimeout(() => showStats(info), 300); return; }
     setTimeout(() => {
-      sparkleBoard(board);
+      sparkleBoard(board, calm);
       board.classList.add('poof');
       $('#pad').classList.add('away');
     }, 380);
     setTimeout(() => showStats(info), 1500);
   }
 
-  function showStats({ ms, prevBest, hist, run, n, d, runTimes }) {
+  function showStats({ ms, prevBest, hist, run, n, d, runTimes, calm }) {
     const card = $('#statsCard'), last = run.i === run.seq.length - 1, multi = run.seq.length > 1;
     const times = hist.map((x) => x.ms), best = Math.min(...times);
     const avg = times.reduce((a, b) => a + b, 0) / times.length;
@@ -533,7 +599,7 @@
       el.textContent = fmt(ms, true);
       el.classList.add('land');
       card.classList.add('revealed');
-      if (!RM) burstAt(el, isBest || isFirst ? 46 : 22);
+      if (!RM) burstAt(el, calm ? 8 : isBest || isFirst ? 46 : 22, calm);
     };
     requestAnimationFrame(step);
   }
@@ -555,7 +621,7 @@
   }
   fxSize();
   window.addEventListener('resize', fxSize);
-  const pickColor = () => SPARK_COLORS[(Math.random() * SPARK_COLORS.length) | 0];
+  const pickColor = (calm) => { const p = calm ? CALM_COLORS : SPARK_COLORS; return p[(Math.random() * p.length) | 0]; };
 
   function spawn(p) {
     fx.parts.push({ age: 0, rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.15, g: 0, peak: 0.55, color: pickColor(), ...p });
@@ -599,18 +665,19 @@
     else { fx.raf = 0; ctx.clearRect(0, 0, innerWidth, innerHeight); }
   }
   // sparkles bloom out of every cell, swell to blanket the board, then fade away
-  function sparkleBoard(board) {
+  // calm (a hinted solve): one muted, slower sparkle per cell and no shower
+  function sparkleBoard(board, calm) {
     const br = board.getBoundingClientRect(), n = G ? G.n : 6, cell = br.width / n;
-    const per = n <= 5 ? 5 : n <= 7 ? 3 : 2;
+    const per = calm ? 1 : n <= 5 ? 5 : n <= 7 ? 3 : 2, sp = calm ? 0.4 : 1;
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) for (let k = 0; k < per; k++) {
       spawn({
         x: br.left + (c + Math.random()) * cell, y: br.top + (r + Math.random()) * cell,
-        vx: (Math.random() - 0.5) * 1.4, vy: -0.4 - Math.random() * 1.2, g: 0.015,
-        size: cell * (0.28 + Math.random() * 0.4), life: 1100 + Math.random() * 700,
-        age: -((r + c) / (2 * n)) * 420 - Math.random() * 160,
+        vx: (Math.random() - 0.5) * 1.4 * sp, vy: (-0.4 - Math.random() * 1.2) * sp, g: 0.015,
+        size: cell * (calm ? 0.2 + Math.random() * 0.2 : 0.28 + Math.random() * 0.4), life: 1100 + Math.random() * 700,
+        age: -((r + c) / (2 * n)) * 420 - Math.random() * 160, color: pickColor(calm),
       });
     }
-    for (let k = 0; k < 40; k++) { // a shower falling from above
+    for (let k = 0; k < (calm ? 0 : 40); k++) { // a shower falling from above
       spawn({
         x: br.left + Math.random() * br.width, y: br.top - Math.random() * 60,
         vx: (Math.random() - 0.5) * 0.8, vy: 2 + Math.random() * 3, g: 0.05,
@@ -618,12 +685,12 @@
       });
     }
   }
-  function burstAt(el, count) {
+  function burstAt(el, count, calm) {
     const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     for (let k = 0; k < count; k++) {
       const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 5;
       spawn({ x: cx + (Math.random() - 0.5) * r.width * 0.6, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1.5, g: 0.12,
-        size: 5 + Math.random() * 10, life: 700 + Math.random() * 600, peak: 0.25, age: -Math.random() * 120 });
+        size: 5 + Math.random() * 10, life: 700 + Math.random() * 600, peak: 0.25, age: -Math.random() * 120, color: pickColor(calm) });
     }
   }
 
@@ -636,12 +703,13 @@
     try { await navigator.clipboard.writeText(url); toast('Link copied ✨'); } catch (e) { window.prompt('Copy this link', url); }
   }
   let toastT = 0;
-  function toast(msg) {
+  function toast(msg, ms = 1800) {
     const t = $('#toast');
     t.textContent = msg;
+    t.classList.toggle('long', msg.length > 34);
     t.classList.add('show');
     clearTimeout(toastT);
-    toastT = setTimeout(() => t.classList.remove('show'), 1800);
+    toastT = setTimeout(() => t.classList.remove('show'), ms);
   }
 
   $('#backBtn').onclick = () => { history.pushState(null, '', location.pathname); showHome(); };
@@ -657,6 +725,7 @@
     if (/^[1-9]$/.test(k) && +k <= n) input(+k);
     else if (k === 'Backspace' || k === 'Delete' || k === '0') input(0);
     else if (k === 'n' || k === 'N') { G.notesMode = !G.notesMode; render(); }
+    else if (k === 'h' || k === 'H') useHint();
     else if (k.startsWith('Arrow')) {
       e.preventDefault();
       let r = (G.sel / n) | 0, c = G.sel % n;
