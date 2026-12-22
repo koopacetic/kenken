@@ -102,6 +102,7 @@
     return `${location.pathname}?p=${r.p}&seed=${r.seed}&i=${r.i}&seq=${r.seq.map(([s, l]) => s + '.' + l).join('_')}`;
   }
   function route() {
+    if (new URLSearchParams(location.search).has('learn')) return startTutorial();
     const r = readRoute();
     if (!r) return showHome();
     if (!r.hadSeed) history.replaceState(null, '', runUrl(r));
@@ -192,10 +193,81 @@
       : [stepper(() => c.level[0], (v) => (c.level = [v, v]), 1, 10)]));
     el.append(srow('Games', null, [stepper(() => c.len, (v) => (c.len = v), 1, 20)]));
   }
+  $('#learnBtn').onclick = () => { history.pushState(null, '', location.pathname + '?learn'); route(); };
   $('#playBtn').onclick = () => {
     const k = prefs.p;
     go({ p: k, seq: buildSeq(k, prefs.cfg[k]), seed: newSeed(), i: 0 });
   };
+
+  // ---------- tutorial ----------
+  // A fixed 3×3 using only + and − with one solution (213 / 132 / 321), built so the first moves each teach one idea.
+  const TUT_PUZ = {
+    n: 3, d: 1, seed: 'learn', unique: true,
+    solution: [2, 1, 3, 1, 3, 2, 3, 2, 1],
+    cages: [
+      { cells: [0, 3], op: '+', target: 3 }, { cells: [1, 4], op: '-', target: 2 },
+      { cells: [2], op: '', target: 3 }, { cells: [5, 8], op: '+', target: 3 },
+      { cells: [6, 7], op: '+', target: 5 },
+    ],
+  };
+  const ROW0 = [0, 1, 2];
+  const TUT_STEPS = [
+    { cell: 2, value: 3, zone: [2], text: 'A set with a <b>single cell</b> is just its number. This one says 3, so <b>enter 3</b>.' },
+    { cell: 1, value: 1, zone: [1, 4, ...ROW0], text: '<b>2−</b> means the two cells differ by 2. With 1 to 3 that can only be 3 and 1. This row already has its 3, so <b>enter 1</b>.' },
+    { cell: 4, value: 3, zone: [1, 4], text: 'That leaves the 3 for the other cell of the 2− set. <b>Enter 3</b>.' },
+    { cell: 0, value: 2, zone: ROW0, text: 'Every <b>row and column</b> holds each number exactly once. This row only lacks a 2. <b>Enter 2</b>.' },
+    { cell: 3, value: 1, zone: [0, 3], text: '<b>3+</b> means the cells add up to 3. You have a 2, and 2 + 1 = 3, so <b>enter 1</b>.' },
+  ];
+  const TUT_RUN = { p: 'learn', seq: [[3, 1]], seed: 'learn', i: 0 };
+  const guiding = () => !!(G && G.tut && G.tut.step < TUT_STEPS.length);
+  const tutStep = () => (G && G.tut && G.tut.step >= 0 ? TUT_STEPS[G.tut.step] || null : null);
+
+  function startTutorial() {
+    leaveGame();
+    show('game');
+    $('#runLabel').textContent = 'Learn to play';
+    $('#lvlLabel').textContent = '3×3 · Guided';
+    $('#shareBtn').hidden = true;
+    setupPuzzle(TUT_RUN, TUT_PUZ, true);
+  }
+  function renderCoach() {
+    const el = $('#coach'), on = !!(G && G.tut);
+    el.hidden = !on;
+    document.body.classList.toggle('tut', on);
+    if (!on) return;
+    const st = G.tut.step;
+    if (st < 0) {
+      el.innerHTML = `<div class="ctag">How to play</div>
+        <p>Fill the grid with <b>1 to 3</b> so no number repeats in any <b>row</b> or <b>column</b>.</p>
+        <p>Bold outlines group cells into <b>sets</b>. The clue in a set's corner is a target: its numbers must make that total using the sign shown.</p>
+        <button class="btn primary" id="coachGo">Let's go</button>`;
+      $('#coachGo').onclick = () => { G.tut.step = 0; G.sel = TUT_STEPS[0].cell; renderCoach(); render(); };
+    } else if (st < TUT_STEPS.length) {
+      el.innerHTML = `<div class="ctag">Step ${st + 1} of ${TUT_STEPS.length}</div><p>${TUT_STEPS[st].text}</p>`;
+    } else {
+      el.innerHTML = `<div class="ctag">Your turn</div><p>Finish the board the same way: each row and column gets 1 to 3 once, and every set hits its target. Stuck? Tap <b>💡 Hint</b>.</p>`;
+    }
+  }
+  function nudgeCoach(msg) {
+    const el = $('#coach');
+    el.classList.remove('nudge'); void el.offsetWidth; el.classList.add('nudge');
+    if (msg) toast(msg);
+  }
+  function guidedInput(v) {
+    const s = tutStep();
+    if (!s) { nudgeCoach('Tap “Let’s go” to start'); return; }
+    if (!v) return;
+    if (G.sel !== s.cell) { G.sel = s.cell; render(); nudgeCoach('Start with the glowing cell'); return; }
+    if (v !== s.value) { nudgeCoach(`Not ${v}. Read the tip above the board`); return; }
+    snapshot();
+    G.notesMode = false;
+    place(s.cell, v);
+    G.tut.step++;
+    const next = tutStep();
+    if (next) G.sel = next.cell;
+    renderCoach();
+    after();
+  }
 
   // ---------- game ----------
   let G = null, genToken = 0;
@@ -203,6 +275,7 @@
   function startGame(r) {
     leaveGame();
     show('game');
+    $('#shareBtn').hidden = false;
     const [n, d] = r.seq[r.i];
     const P = PRESETS[r.p];
     $('#runLabel').textContent = (P ? P.name : 'Custom') + (r.seq.length > 1 ? ` · ${r.i + 1} of ${r.seq.length}` : '') + ` · #${r.seed}`;
@@ -223,12 +296,12 @@
     }, 30);
   }
 
-  function setupPuzzle(r, puz) {
+  function setupPuzzle(r, puz, tut) {
     const n = puz.n, N = n * n, key = `${r.seed}-${r.i}-${n}-${puz.d}`;
     G = {
       run: r, puz, n, key, vals: new Array(N).fill(0), notes: new Array(N).fill(0),
       sel: puz.cages[0].cells[0], notesMode: false, undo: [], elapsed: 0, running: false, done: false,
-      hint: null, assisted: false,
+      hint: null, assisted: false, tut: tut ? { step: -1 } : null,
     };
     const wip = local.get(K.wip, null);
     if (wip && wip.key === key && wip.vals && wip.vals.length === N) {
@@ -236,6 +309,7 @@
     }
     buildBoard();
     buildPad();
+    renderCoach();
     render();
     startTimer();
   }
@@ -245,6 +319,8 @@
     if (G && !G.done) { pauseTimer(); saveWip(); }
     if (G) clearInterval(G.tid);
     G = null;
+    $('#coach').hidden = true;
+    document.body.classList.remove('tut');
   }
 
   function colorCages(n, cages, owner) {
@@ -304,7 +380,7 @@
     b.insertAdjacentHTML('beforeend', cageSvg(n, owner));
     b.onpointerdown = (e) => {
       const c = e.target.closest('.cell');
-      if (!c || !G || G.done) return;
+      if (!c || !G || G.done || (G.tut && G.tut.step < 0)) return;
       G.sel = +c.dataset.i;
       render();
     };
@@ -344,6 +420,7 @@
   }
   function undoMove() {
     if (!G || G.done || !G.undo.length) return;
+    if (guiding()) { nudgeCoach('Follow the steps first, then undo is all yours'); return; }
     const u = G.undo.pop();
     G.vals = u.v; G.notes = u.n; G.sel = u.s;
     after();
@@ -351,6 +428,7 @@
   // wipes every value and note; undoable as a single step
   function resetBoard() {
     if (!G || G.done || !G.cells) return;
+    if (guiding()) { nudgeCoach(); return; }
     if (!G.vals.some(Boolean) && !G.notes.some(Boolean)) { toast('Board is already empty'); return; }
     snapshot();
     G.vals = G.vals.map(() => 0);
@@ -360,6 +438,7 @@
   }
   function input(v) {
     if (!G || G.done || G.sel < 0) return;
+    if (guiding()) { guidedInput(v); return; }
     const i = G.sel, n = G.n;
     if (!v && !G.vals[i] && !G.notes[i]) return;
     snapshot();
@@ -381,6 +460,7 @@
   // A wrong entry is pointed out first (tap 2 clears it). Any board change starts a fresh hint.
   function useHint() {
     if (!G || G.done || !G.cells) return;
+    if (guiding()) { nudgeCoach('The tip above the board is your hint'); return; }
     const sig = G.vals.join(',');
     let hn = G.hint;
     if (!hn || hn.sig !== sig) {
@@ -453,7 +533,8 @@
       if (vals[ci] && vals[ci] === vals[cj]) bad[ci] = bad[cj] = 1;
     }
     let filled = 0, anyBad = false;
-    const hn = G.hint && !G.done && G.hint.sig === vals.join(',') ? G.hint : null, zone = new Set(hn ? hn.zone : []);
+    const hn0 = G.hint && !G.done && G.hint.sig === vals.join(',') ? G.hint : null;
+    const hn = hn0 || (!G.done && tutStep()) || null, zone = new Set(hn ? hn.zone : []);
     const sr = sel >= 0 ? (sel / n) | 0 : -1, sc = sel >= 0 ? sel % n : -1, sv = sel >= 0 ? vals[sel] : 0;
     for (let i = 0; i < N; i++) {
       const c = cells[i], v = vals[i], r = (i / n) | 0, col = i % n;
@@ -500,7 +581,7 @@
     if (G && G.running) { G.elapsed = elapsed(); G.running = false; clearInterval(G.tid); }
   }
   function saveWip() {
-    if (!G || G.done || !G.cells) return;
+    if (!G || G.done || !G.cells || G.tut) return;
     const [n, d] = G.run.seq[G.run.i];
     local.set(K.wip, { key: G.key, url: runUrl(G.run), label: `${n}×${n} L${d}`, vals: G.vals, notes: G.notes, ms: Math.round(elapsed()), hinted: G.assisted });
   }
@@ -525,6 +606,18 @@
     G.done = true;
     clearTimeout(toastT); $('#toast').classList.remove('show');
     const ms = G.elapsed, { run, n } = G, d = G.puz.d;
+    if (G.tut) {
+      G.sel = -1;
+      render();
+      $('#coach').hidden = true;
+      const board = $('#board'), calm = G.assisted;
+      board.classList.add('solved');
+      board.classList.toggle('calm', calm);
+      if (RM) { setTimeout(() => showTutorialStats(ms, calm), 300); return; }
+      setTimeout(() => { sparkleBoard(board, calm); board.classList.add('poof'); $('#pad').classList.add('away'); }, 380);
+      setTimeout(() => showTutorialStats(ms, calm), 1500);
+      return;
+    }
     const prev = timesFor(n, d);
     const prevBest = prev.length ? Math.min(...prev.map((x) => x.ms)) : Infinity;
     const hist = addTime(n, d, ms, `${run.seed}-${run.i}`);
@@ -580,7 +673,7 @@
       <div class="bars reveal">${bars}</div>
       ${runHtml}
       <div class="actions">
-        <button class="btn" id="toPresets">Presets</button>
+        <button class="btn" id="toPresets">New Run</button>
         <button class="btn primary" id="onward">Onward!</button>
       </div>
       ${last ? '<div class="runline">Onward rolls a fresh run with new puzzles</div>' : ''}
@@ -591,6 +684,10 @@
     $('#onward').onclick = onward;
     $('#shareRun').onclick = () => share(runUrl({ ...run, i: 0 }));
 
+    countUp(card, ms, calm ? 8 : isBest || isFirst ? 46 : 22, calm);
+  }
+  // rolls the big time up from zero, then reveals the rest of the card with a burst
+  function countUp(card, ms, burst, calm) {
     const el = $('#bigTime'), t0 = performance.now(), dur = RM ? 1 : 1000;
     const step = (now) => {
       const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);
@@ -599,14 +696,43 @@
       el.textContent = fmt(ms, true);
       el.classList.add('land');
       card.classList.add('revealed');
-      if (!RM) burstAt(el, calm ? 8 : isBest || isFirst ? 46 : 22, calm);
+      if (!RM) burstAt(el, burst, calm);
     };
     requestAnimationFrame(step);
   }
 
+  function showTutorialStats(ms, calm) {
+    const card = $('#statsCard');
+    const ex = (label, vals, ci, text) =>
+      `<div class="ex"><span class="mini">${vals.map((v) => `<i style="--cbg:var(--c${ci})">${v}</i>`).join('')}<em>${label}</em></span><span>${text}</span></div>`;
+    card.innerHTML = `
+      <div class="kicker">You did it! 🎉</div>
+      <div class="sub">Your first kenken · 3×3</div>
+      <div class="big-time" id="bigTime">0:00.0</div>
+      <div class="cheat reveal">
+        <div class="bars-title">Reading the clues</div>
+        <div class="exs">
+          ${ex('3', [3], 3, 'One cell: it\'s just that number')}
+          ${ex('7+', [3, 4], 2, '<b>Add</b>: the cells sum to 7')}
+          ${ex('1−', [3, 2], 0, '<b>Subtract</b>: bigger minus smaller is 1')}
+          ${ex('12×', [3, 4], 1, '<b>Multiply</b>: the cells make 12')}
+          ${ex('2÷', [4, 2], 4, '<b>Divide</b>: bigger over smaller is 2')}
+        </div>
+        <p class="tip">− and ÷ sets always have two cells, in either order. + and × sets can be bigger, and may repeat a number as long as the repeats sit in different rows and columns.</p>
+        <p class="tip">Bigger boards work the same way: a 6×6 uses 1 to 6. Tap ✎ Notes to pencil in the numbers a cell could still be.</p>
+      </div>
+      <div class="actions solo">
+        <button class="btn primary" id="toPresets">Back to run select</button>
+      </div>`;
+    card.classList.remove('revealed');
+    show('stats');
+    $('#toPresets').onclick = () => { history.pushState(null, '', location.pathname); showHome(); };
+    countUp(card, ms, calm ? 8 : 46, calm);
+  }
+
   function onward() {
     const r = G ? G.run : readRoute();
-    if (!r) return showHome();
+    if (!r || r.p === 'learn') { history.pushState(null, '', location.pathname); return showHome(); }
     if (r.i < r.seq.length - 1) go({ ...r, i: r.i + 1 });
     else go({ ...r, seed: newSeed(), i: 0 });
   }

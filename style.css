@@ -69,6 +69,12 @@ button:disabled { opacity: .35; cursor: default; }
   align-self: center; padding: 10px 16px; border-radius: 999px;
   background: #fff2c4; box-shadow: 0 3px 0 #f0d98a; font-weight: 800;
 }
+.learn {
+  align-self: center; padding: 10px 18px; border-radius: 999px; font-weight: 700;
+  background: #ebe4ff; color: var(--lav-deep); box-shadow: 0 3px 0 #d3c6fa;
+}
+.learn b { font-weight: 900; }
+.learn:active { transform: translateY(2px); box-shadow: 0 1px 0 #d3c6fa; }
 .presets { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .preset {
   text-align: left; padding: 12px 12px 10px; border-radius: 20px;
@@ -91,7 +97,7 @@ button:disabled { opacity: .35; cursor: default; }
 .srow + .srow { border-top: 2px dashed #f1e8f6; }
 .slabel { display: flex; justify-content: space-between; align-items: baseline; font-weight: 900; margin-bottom: 6px; }
 .shint { font-size: 13px; color: var(--ink2); font-weight: 700; }
-.sctl { display: flex; align-items: center; gap: 8px; }
+.sctl { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .arrow { color: var(--ink2); font-weight: 900; }
 .stepper { display: flex; align-items: center; gap: 4px; background: #faf5ff; border-radius: 999px; padding: 3px; flex: 1; justify-content: space-between; max-width: 190px; }
 .sbtn { width: 40px; height: 40px; flex: none; border-radius: 50%; background: var(--card); box-shadow: 0 2px 0 #e5daf0; font-size: 24px; font-weight: 900; line-height: 1; }
@@ -193,6 +199,21 @@ button:disabled { opacity: .35; cursor: default; }
 .tool .ic { font-size: 18px; }
 .tool.on { background: var(--lav); color: #fff; box-shadow: 0 4px 0 var(--lav-deep); }
 
+/* ---------- tutorial coach ---------- */
+.coach {
+  flex: none; margin: 8px 12px 0; padding: 10px 14px 12px; border-radius: 18px;
+  background: var(--card); box-shadow: 0 4px 0 var(--lift); border-left: 6px solid var(--mint);
+  font-size: 15px; line-height: 1.35;
+}
+.coach[hidden], .round[hidden] { display: none; }
+body.tut .toast { top: auto; bottom: calc(150px + env(safe-area-inset-bottom)); }
+.coach p { margin: 4px 0 0; }
+.coach b { font-weight: 900; }
+.coach .ctag { font-size: 11.5px; font-weight: 900; text-transform: uppercase; letter-spacing: .07em; color: #23a77f; }
+.coach .btn { display: block; width: 100%; margin-top: 10px; padding: 11px 16px; font-size: 17px; }
+.coach.nudge { animation: nudge .35s ease-in-out; }
+@keyframes nudge { 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+
 /* ---------- stats ---------- */
 #stats { min-height: 100dvh; align-items: center; justify-content: center; padding: calc(20px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom)); }
 .card {
@@ -231,6 +252,16 @@ button:disabled { opacity: .35; cursor: default; }
 .dots i.done { background: var(--mint); }
 .dots i.cur { background: var(--accent); transform: scale(1.25); }
 .actions { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; margin-top: 20px; }
+.actions.solo { grid-template-columns: 1fr; }
+.cheat { margin-top: 16px; text-align: left; }
+.cheat .bars-title { text-align: center; }
+.exs { display: grid; gap: 8px; margin-top: 8px; }
+.ex { display: grid; grid-template-columns: 78px 1fr; align-items: center; gap: 10px; font-size: 14px; font-weight: 700; }
+.mini { position: relative; display: inline-flex; justify-self: start; border: 2.5px solid var(--ink); border-radius: 8px; overflow: hidden; }
+.mini i { width: 34px; height: 34px; display: grid; place-items: center; font-style: normal; font-weight: 900; font-size: 18px; background: var(--cbg); padding-top: 6px; }
+.mini i + i { border-left: 1px solid var(--line); }
+.mini em { position: absolute; top: 2px; left: 4px; font-style: normal; font-weight: 900; font-size: 11px; line-height: 1; }
+.tip { margin: 10px 0 0; font-size: 13.5px; color: var(--ink2); font-weight: 700; line-height: 1.35; }
 .linkish { margin-top: 14px; color: var(--ink2); font-weight: 800; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- fx + toast ---------- */

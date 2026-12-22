@@ -16,6 +16,8 @@ Static, mobile-first KenKen runs. No build step. Serve the folder from any stati
 - `i`: index of the current game in the run
 - `seq`: games as `size.level`, separated by `_` (size 3–9, level 1–10)
 
+`?learn` opens the guided how-to-play board (a fixed 3×3 with only + and −; its time isn't saved to your stats).
+
 ## Storage
 - `localStorage` `kenken:v1:times`: solve times per board size + level (last 60 each)
 - `localStorage` `kenken:v3:prefs`: preset settings
